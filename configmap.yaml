@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-html-config
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>My Kubernetes Mini Project</title>
+      <style>
+        body {
+          font-family: Arial, sans-serif;
+          background: #f4f4f4;
+          text-align: center;
+          padding-top: 80px;
+        }
+        .box {
+          background: white;
+          width: 60%;
+          margin: auto;
+          padding: 30px;
+          border-radius: 10px;
+          box-shadow: 0 0 10px rgba(0,0,0,0.2);
+        }
+        h1 {
+          color: #0077b6;
+        }
+        p {
+          font-size: 20px;
+          color: #333;
+        }
+      </style>
+    </head>
+    <body>
+      <div class="box">
+        <h1>Hello from Kubernetes</h1>
+        <p>This page is coming from a ConfigMap.</p>
+        <p>Nginx is running inside a Deployment.</p>
+        <p>The app is exposed using a NodePort Service.</p>
+      </div>
+    </body>
+    </html>

@@ -1,0 +1,649 @@
+What you will build
+We will create:
+
+A Kubernetes cluster on Ubuntu using kubeadm, kubelet, and kubectl.
+
+An nginx Deployment with multiple Pods, because Deployments manage replica Pods for your app.
+
+A ConfigMap that stores your custom HTML page and mounts it into /usr/share/nginx/html inside the container.
+
+A NodePort Service so you can open the app in a browser from outside the cluster using a node IP and port in the NodePort range.
+
+Before starting
+You need at least one Ubuntu machine, 2 GB RAM or more, 2 CPUs or more, full network connectivity, and swap should be disabled or tolerated because kubelet normally fails when swap is enabled. For a first mini project, the easiest path is a single-node cluster on one Ubuntu 24.04 VM or laptop, because it reduces moving parts while still teaching the real concepts.
+
+Big picture first
+Think like this:
+
+Deployment = “please keep my app running.”
+
+Pod = “the actual running container.”
+
+ConfigMap = “a box of config or files, like your HTML.”
+
+Service = “a stable door to reach Pods even if Pods change.”
+
+NodePort = “open that door on a fixed port on the node.”
+
+Lab choice
+I’ll guide you for Ubuntu 24.04 + kubeadm + containerd + single-node Kubernetes, because it is the most educational beginner setup and matches official kubeadm installation guidance.
+
+Step 1: Update Ubuntu
+Run this first:
+
+bash
+sudo apt-get update
+sudo apt-get upgrade -y
+This makes sure your system packages are fresh before installing Kubernetes components.
+
+Step 2: Set hostname
+Give your machine a clear hostname.
+
+bash
+sudo hostnamectl set-hostname k8s-master
+Check it:
+
+bash
+hostname
+A unique hostname is recommended for Kubernetes nodes.
+
+Step 3: Disable swap
+Kubernetes kubelet usually fails to start if swap is on, so for beginners it is best to disable it fully.
+
+Check swap:
+
+bash
+swapon --show
+free -h
+Turn it off now:
+
+bash
+sudo swapoff -a
+Make it permanent by editing /etc/fstab:
+
+bash
+sudo nano /etc/fstab
+Find the line containing swap and put # at the start of that line, then save and exit. This prevents swap from coming back after reboot.
+
+Verify again:
+
+bash
+swapon --show
+If nothing shows, you are good.
+
+Step 4: Install container runtime
+Kubernetes needs a container runtime, and kubeadm supports runtimes such as containerd, CRI-O, or Docker with cri-dockerd; for beginners, containerd is the simplest common choice.
+
+Install containerd:
+
+bash
+sudo apt-get install -y containerd
+Create default config:
+
+bash
+sudo mkdir -p /etc/containerd
+containerd config default | sudo tee /etc/containerd/config.toml > /dev/null
+Open the config file:
+
+bash
+sudo nano /etc/containerd/config.toml
+Find this line:
+
+text
+SystemdCgroup = false
+Change it to:
+
+text
+SystemdCgroup = true
+This matters because the kubelet and runtime must use matching cgroup drivers, otherwise kubelet can fail.
+
+Now restart and enable containerd:
+
+bash
+sudo systemctl restart containerd
+sudo systemctl enable containerd
+sudo systemctl status containerd
+You want to see it as active/running.
+
+Step 5: Configure kernel modules
+Load required modules:
+
+bash
+cat <<EOF | sudo tee /etc/modules-load.d/k8s.conf
+overlay
+br_netfilter
+EOF
+Apply them:
+
+bash
+sudo modprobe overlay
+sudo modprobe br_netfilter
+These help Linux networking behave correctly for containers and Kubernetes networking. Kubernetes depends on kernel features used by the runtime, kubelet, and CNI plugin.
+
+Step 6: Configure sysctl
+Create the Kubernetes network settings file:
+
+bash
+cat <<EOF | sudo tee /etc/sysctl.d/k8s.conf
+net.bridge.bridge-nf-call-iptables = 1
+net.bridge.bridge-nf-call-ip6tables = 1
+net.ipv4.ip_forward = 1
+EOF
+Apply settings:
+
+bash
+sudo sysctl --system
+Check:
+
+bash
+sysctl net.ipv4.ip_forward
+If it shows 1, forwarding is enabled. This is important because pods and services need packet forwarding.
+
+Step 7: Install kubeadm, kubelet, kubectl
+The Kubernetes project recommends using the newer pkgs.k8s.io repositories instead of the old legacy repos.
+
+Install packages needed for the repo:
+
+bash
+sudo apt-get update
+sudo apt-get install -y apt-transport-https ca-certificates curl gpg
+Create keyrings directory:
+
+bash
+sudo mkdir -p -m 755 /etc/apt/keyrings
+Add Kubernetes signing key:
+
+bash
+curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key | sudo gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+Add repository:
+
+bash
+echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.35/deb/ /' | sudo tee /etc/apt/sources.list.d/kubernetes.list
+Install Kubernetes tools:
+
+bash
+sudo apt-get update
+sudo apt-get install -y kubelet kubeadm kubectl
+sudo apt-mark hold kubelet kubeadm kubectl
+Enable kubelet:
+
+bash
+sudo systemctl enable --now kubelet
+These three tools are the standard kubeadm setup components: kubeadm bootstraps the cluster, kubelet runs on the node, and kubectl talks to the cluster API.
+
+Step 8: Initialize the cluster
+Now create the control plane.
+
+bash
+sudo kubeadm init --pod-network-cidr=192.168.0.0/16
+Important: the --pod-network-cidr value is commonly used with Calico. We will use Calico in the next step. This command can take a few minutes.
+
+When it finishes, it prints several important lines. Copy the kubeadm join ... command somewhere safe, even if you are using only one node right now. That command is used later to join worker nodes.
+
+Step 9: Set kubectl access for your normal user
+After kubeadm init, run the commands it tells you, usually like this:
+
+bash
+mkdir -p $HOME/.kube
+sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
+sudo chown $(id -u):$(id -g) $HOME/.kube/config
+Test cluster access:
+
+bash
+kubectl get nodes
+At first, the node may show NotReady, because the network plugin is not installed yet. That is normal.
+
+Step 10: Install a pod network
+A Kubernetes cluster needs a CNI network plugin so pods can communicate. The kubeadm docs explicitly note that most pod networks require CNI plugins.
+
+For beginners, Calico is a common choice. Install it:
+
+bash
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.29.3/manifests/calico.yaml
+Wait 1–3 minutes, then check:
+
+bash
+kubectl get pods -n kube-system
+kubectl get nodes
+When your node becomes Ready, your cluster is working. Services depend on cluster networking and pod connectivity, so this step is essential.
+
+Step 11: Allow scheduling on single-node cluster
+Because this is a learning lab with one node, allow app Pods to run on the control-plane node:
+
+bash
+kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+This removes the default control-plane taint so your app can be scheduled there in a single-node setup. This is common in labs, though not typical for production.
+
+Step 12: Check everything is healthy
+Run:
+
+bash
+kubectl get nodes -o wide
+kubectl get pods -A
+You should see:
+
+node status = Ready
+
+system pods running in kube-system namespace
+
+If not, stop and fix before moving ahead.
+
+Step 13: Create a project folder
+Let’s keep your files neat:
+
+bash
+mkdir ~/k8s-mini-project
+cd ~/k8s-mini-project
+We will create:
+
+configmap.yaml
+
+deployment.yaml
+
+service.yaml
+
+Step 14: Create the ConfigMap
+This ConfigMap will store your custom index.html, which nginx will serve. Mounting a ConfigMap as files into a container is a standard way to inject config or static content.
+
+Create configmap.yaml:
+
+bash
+nano configmap.yaml
+Paste this:
+
+text
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-html-config
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <title>My Kubernetes Mini Project</title>
+      <style>
+        body {
+          font-family: Arial, sans-serif;
+          background: #f4f4f4;
+          text-align: center;
+          padding-top: 80px;
+        }
+        .box {
+          background: white;
+          width: 60%;
+          margin: auto;
+          padding: 30px;
+          border-radius: 10px;
+          box-shadow: 0 0 10px rgba(0,0,0,0.2);
+        }
+        h1 {
+          color: #0077b6;
+        }
+        p {
+          font-size: 20px;
+          color: #333;
+        }
+      </style>
+    </head>
+    <body>
+      <div class="box">
+        <h1>Hello from Kubernetes</h1>
+        <p>This page is coming from a ConfigMap.</p>
+        <p>Nginx is running inside a Deployment.</p>
+        <p>The app is exposed using a NodePort Service.</p>
+      </div>
+    </body>
+    </html>
+Save and exit.
+
+Apply it:
+
+bash
+kubectl apply -f configmap.yaml
+Check it:
+
+bash
+kubectl get configmap
+kubectl describe configmap nginx-html-config
+If you see index.html in the data section, your ConfigMap is ready.
+
+Step 15: Create the Deployment
+A Deployment manages Pods and can keep a chosen number of replicas running. This is exactly why we use it instead of creating a single Pod manually.
+
+Create deployment.yaml:
+
+bash
+nano deployment.yaml
+Paste this:
+
+text
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx-web
+  template:
+    metadata:
+      labels:
+        app: nginx-web
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:latest
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: html-volume
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: html-volume
+        configMap:
+          name: nginx-html-config
+What this does:
+
+replicas: 2 means Kubernetes keeps 2 nginx Pods running.
+
+Label app: nginx-web helps the Service find the Pods. Services normally target Pods using selectors.
+
+volumeMounts mounts the ConfigMap into /usr/share/nginx/html, which is nginx’s default web root.
+
+Apply it:
+
+bash
+kubectl apply -f deployment.yaml
+Check:
+
+bash
+kubectl get deployment
+kubectl get pods -o wide
+kubectl describe deployment nginx-deployment
+Wait until both Pods are Running.
+
+Step 16: Verify the HTML is actually mounted
+Now we confirm that your custom page is inside the container.
+
+First, get Pod names:
+
+bash
+kubectl get pods
+Pick one Pod name, then run:
+
+bash
+kubectl exec -it <pod-name> -- cat /usr/share/nginx/html/index.html
+You should see your custom HTML. That proves the ConfigMap mount worked.
+
+Step 17: Create the Service
+A Service gives a stable endpoint to a changing set of Pods. Since Pods are ephemeral, the Service is what clients should use instead of Pod IPs.
+
+Create service.yaml:
+
+bash
+nano service.yaml
+Paste this:
+
+text
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-service
+spec:
+  type: NodePort
+  selector:
+    app: nginx-web
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 80
+    nodePort: 30080
+What this means:
+
+type: NodePort exposes the Service on each node’s IP at a static port.
+
+port: 80 is the Service port inside the cluster.
+
+targetPort: 80 forwards to nginx container port 80.
+
+nodePort: 30080 opens port 30080 on the node, and NodePort values must be in the configured range, which by default is 30000-32767.
+
+Apply it:
+
+bash
+kubectl apply -f service.yaml
+Check it:
+
+bash
+kubectl get svc
+kubectl describe svc nginx-service
+Step 18: Understand how traffic flows
+When you open http://<NodeIP>:30080:
+
+The request hits the node on port 30080.
+
+The NodePort Service receives it.
+
+The Service forwards it to one of the ready nginx Pods selected by label.
+
+Nginx serves the index.html file that came from your ConfigMap mount.
+
+That is the full chain of your mini project.
+
+Step 19: Find your node IP
+Run:
+
+bash
+kubectl get nodes -o wide
+Look at the INTERNAL-IP column. On a VM, you can also run:
+
+bash
+ip a
+If your IP is, for example, 192.168.1.50, then open this in your browser:
+
+text
+http://192.168.1.50:30080
+A NodePort Service is reachable as <NodeIP>:nodePort.
+
+Step 20: Test from terminal too
+If browser access is not working, test locally first:
+
+bash
+curl http://localhost:30080
+If that works, try with the actual node IP:
+
+bash
+curl http://<NodeIP>:30080
+If local works but remote does not, it is usually a firewall or VM network issue, not a Kubernetes manifest issue. A NodePort makes every node listen on that assigned port and forward traffic to ready endpoints.
+
+Step 21: Common beginner issues
+Pods are Pending
+This usually means the node is not ready, taint is blocking scheduling, or the cluster network is not installed correctly. Services only work properly when Pods are ready and network setup is healthy.
+
+Pods are Running but page not opening
+Check:
+
+bash
+kubectl get pods
+kubectl get svc
+kubectl describe svc nginx-service
+Make sure your Service selector matches Pod labels exactly, because Services usually discover backend Pods through selectors.
+
+NodePort not reachable from another machine
+Check firewall:
+
+bash
+sudo ufw status
+If UFW is enabled, allow your NodePort:
+
+bash
+sudo ufw allow 30080/tcp
+Then retry. NodePort works on the node IP and chosen port, but outside traffic can still be blocked by OS firewall or cloud security rules.
+
+ConfigMap updated but page not changed
+Try:
+
+bash
+kubectl rollout restart deployment nginx-deployment
+Then:
+
+bash
+kubectl get pods
+This forces Pods to restart and remount fresh content. ConfigMap-based mounted content may not reflect the way beginners expect during testing, so restarting is the easiest learning-friendly move.
+
+Step 22: Change the HTML page
+Let’s edit the project to prove ConfigMap power.
+
+Edit the ConfigMap file:
+
+bash
+nano configmap.yaml
+Change the HTML text, for example:
+
+xml
+<h1>I updated this page</h1>
+<p>This proves ConfigMap-based content is working.</p>
+Apply the new ConfigMap:
+
+bash
+kubectl apply -f configmap.yaml
+Restart deployment:
+
+bash
+kubectl rollout restart deployment nginx-deployment
+Watch rollout:
+
+bash
+kubectl rollout status deployment nginx-deployment
+Refresh browser. You should see the new page.
+
+Step 23: Scale the Deployment
+Now revise another core concept: scaling.
+
+Scale to 4 replicas:
+
+bash
+kubectl scale deployment nginx-deployment --replicas=4
+Check:
+
+bash
+kubectl get pods
+kubectl get deployment
+Your Service still works without any change because a Service abstracts access to a group of Pods, even when Pods are created or destroyed dynamically.
+
+Step 24: Delete one Pod and watch self-healing
+Get Pods:
+
+bash
+kubectl get pods
+Delete one:
+
+bash
+kubectl delete pod <pod-name>
+Check again:
+
+bash
+kubectl get pods -w
+You will see Kubernetes create a new Pod automatically, because the Deployment keeps the desired number of replicas running.
+
+Step 25: Full manifest option
+Once you understand the separate files, you can combine them into one file if you want. Kubernetes allows multiple YAML documents separated by ---.
+
+Example combined file:
+
+text
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-html-config
+data:
+  index.html: |
+    <!DOCTYPE html>
+    <html>
+    <body>
+      <h1>Hello from ConfigMap</h1>
+    </body>
+    </html>
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: nginx-web
+  template:
+    metadata:
+      labels:
+        app: nginx-web
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:latest
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: html-volume
+          mountPath: /usr/share/nginx/html
+      volumes:
+      - name: html-volume
+        configMap:
+          name: nginx-html-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-service
+spec:
+  type: NodePort
+  selector:
+    app: nginx-web
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 80
+    nodePort: 30080
+Apply with:
+
+bash
+kubectl apply -f all-in-one.yaml
+Step 26: Commands you should memorize
+These are the everyday basics for this mini project:
+
+kubectl get nodes
+
+kubectl get pods
+
+kubectl get svc
+
+kubectl get configmap
+
+kubectl describe pod <name>
+
+kubectl logs <pod-name>
+
+kubectl exec -it <pod-name> -- sh
+
+kubectl apply -f <file>
+
+kubectl delete -f <file>
+
+kubectl scale deployment nginx-deployment --replicas=3
+
+kubectl rollout restart deployment nginx-deployment
+
+Step 27: Clean up
+When you are done:
+
+bash
+kubectl delete -f service.yaml
+kubectl delete -f deployment.yaml
+kubectl delete -f configmap.yaml
+Or if using one combined file:
+
+bash
+kubectl delete -f all-in-one.yaml
